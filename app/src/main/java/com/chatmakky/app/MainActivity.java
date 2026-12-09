@@ -7,11 +7,13 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -30,8 +32,9 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
-    private static final String CHANNEL_ID = "chatmakky_messages";
+    private static final String CHANNEL_ID = "chatmakky_live_alerts";
     private String lastTitle = "";
+    private long lastNotifyTime = 0;
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -69,12 +72,13 @@ public class MainActivity extends AppCompatActivity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
 
-        // ফোনের নিজস্ব Chrome WebView ইঞ্জিনের স্বাভাবিক User-Agent রাখা হলো (শুধু '; wv' বাদ দিয়ে)
         String defaultUA = settings.getUserAgentString();
         settings.setUserAgentString(defaultUA.replace("; wv", ""));
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+
+        webView.addJavascriptInterface(new WebAppInterface(this), "AndroidBridge");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -89,6 +93,11 @@ public class MainActivity extends AppCompatActivity {
                     } catch (Exception ignored) {}
                     return true;
                 }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                injectSmartMessageWatcher();
             }
         });
 
@@ -113,7 +122,7 @@ public class MainActivity extends AppCompatActivity {
             public void onReceivedTitle(WebView view, String title) {
                 super.onReceivedTitle(view, title);
                 if (title != null && !title.equals(lastTitle)) {
-                    if (title.matches(".*\\(\\d+\\).*") || title.toLowerCase().contains("new message") || title.toLowerCase().contains("unread")) {
+                    if (title.matches(".*\\(\\d+\\).*") || title.toLowerCase().contains("new") || title.toLowerCase().contains("message")) {
                         showNotification("ChatMakky - নতুন মেসেজ", title);
                     }
                     lastTitle = title;
@@ -142,18 +151,69 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl("https://app.chatmakky.com");
     }
 
+    private void injectSmartMessageWatcher() {
+        String js = "javascript:(function() {" +
+                "if (window._chatmakkyWatcherInstalled) return;" +
+                "window._chatmakkyWatcherInstalled = true;" +
+                "var OrigNotify = window.Notification;" +
+                "window.Notification = function(title, options) {" +
+                "  var body = (options && options.body) ? options.body : 'নতুন মেসেজ এসেছে';" +
+                "  AndroidBridge.triggerAlert(title || 'ChatMakky', body);" +
+                "  if (OrigNotify) { try { return new OrigNotify(title, options); } catch(e){} }" +
+                "};" +
+                "window.Notification.permission = 'granted';" +
+                "window.Notification.requestPermission = function(cb) { if(cb) cb('granted'); return Promise.resolve('granted'); };" +
+                "var lastAllCount = null;" +
+                "setInterval(function() {" +
+                "  try {" +
+                "    var btns = document.querySelectorAll('button, div, span');" +
+                "    for (var i = 0; i < btns.length; i++) {" +
+                "      var txt = (btns[i].innerText || '').trim();" +
+                "      if (/^All\\s+\\d+$/.test(txt)) {" +
+                "        var count = parseInt(txt.replace(/[^0-9]/g, ''), 10);" +
+                "        if (lastAllCount !== null && count > lastAllCount) {" +
+                "          AndroidBridge.triggerAlert('ChatMakky - নতুন মেসেজ', 'ইনবক্সে একটি নতুন মেসেজ এসেছে (মোট আনরিড: ' + count + ')');" +
+                "        }" +
+                "        lastAllCount = count;" +
+                "        break;" +
+                "      }" +
+                "    }" +
+                "  } catch(e) {}" +
+                "}, 3000);" +
+                "})()";
+        webView.evaluateJavascript(js, null);
+    }
+
+    public class WebAppInterface {
+        Context mContext;
+        WebAppInterface(Context c) { mContext = c; }
+
+        @JavascriptInterface
+        public void triggerAlert(String title, String message) {
+            long now = System.currentTimeMillis();
+            if (now - lastNotifyTime > 3000) {
+                lastNotifyTime = now;
+                runOnUiThread(() -> showNotification(title, message));
+            }
+        }
+    }
+
     private void showNotification(String title, String message) {
         Intent intent = new Intent(this, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        Uri alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle(title)
                 .setContentText(message)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setSound(alarmSound)
+                .setVibrate(new long[]{0, 300, 200, 300})
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent);
 
@@ -167,10 +227,11 @@ public class MainActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "ChatMakky Messages",
+                    "ChatMakky Live Alerts",
                     NotificationManager.IMPORTANCE_HIGH
             );
-            channel.setDescription("নতুন মেসেজের নোটিফিকেশন");
+            channel.setDescription("নতুন মেসেজের সাউন্ড ও নোটিফিকেশন");
+            channel.enableVibration(true);
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
