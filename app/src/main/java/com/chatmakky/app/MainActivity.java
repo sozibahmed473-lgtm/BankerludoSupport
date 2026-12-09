@@ -11,7 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.CookieManager;
-import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -66,13 +66,21 @@ public class MainActivity extends AppCompatActivity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(false);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUserAgentString(settings.getUserAgentString().replace("; wv", ""));
+        
+        // স্ট্যান্ডার্ড Chrome ইউজার এজেন্ট যাতে ইনবক্স পেজ ব্লক বা ক্র্যাশ না হয়
+        settings.setUserAgentString("Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36");
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
-
-        webView.addJavascriptInterface(new WebAppInterface(this), "AndroidNotify");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -81,8 +89,10 @@ public class MainActivity extends AppCompatActivity {
                 if (url.contains("chatmakky.com")) {
                     return false;
                 } else {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                    startActivity(intent);
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        startActivity(intent);
+                    } catch (Exception ignored) {}
                     return true;
                 }
             }
@@ -90,7 +100,6 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 swipeRefreshLayout.setRefreshing(false);
-                injectNotificationHook();
             }
         });
 
@@ -99,11 +108,16 @@ public class MainActivity extends AppCompatActivity {
             public void onReceivedTitle(WebView view, String title) {
                 super.onReceivedTitle(view, title);
                 if (title != null && !title.equals(lastTitle)) {
-                    if (title.matches(".*\\(\\d+\\).*") || title.toLowerCase().contains("new message")) {
+                    if (title.matches(".*\\(\\d+\\).*") || title.toLowerCase().contains("new message") || title.toLowerCase().contains("unread")) {
                         showNotification("ChatMakky - নতুন মেসেজ", title);
                     }
                     lastTitle = title;
                 }
+            }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                request.grant(request.getResources());
             }
 
             @Override
@@ -120,30 +134,9 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        swipeRefreshLayout.setOnRefreshListener(() -> webView.reload());
+        // ইনবক্স স্ক্রল করার সময় যেন বারবার পেজ রিলোড না হয় সেজন্য SwipeRefresh বন্ধ রাখা হলো
+        swipeRefreshLayout.setEnabled(false);
         webView.loadUrl("https://app.chatmakky.com");
-    }
-
-    private void injectNotificationHook() {
-        String js = "javascript:(function() {" +
-                "window.Notification = function(title, options) {" +
-                "  var body = (options && options.body) ? options.body : 'আপনার একটি নতুন মেসেজ এসেছে';" +
-                "  AndroidNotify.sendNotification(title, body);" +
-                "};" +
-                "window.Notification.permission = 'granted';" +
-                "window.Notification.requestPermission = function(cb) { if(cb) cb('granted'); return Promise.resolve('granted'); };" +
-                "})()";
-        webView.evaluateJavascript(js, null);
-    }
-
-    public class WebAppInterface {
-        Context mContext;
-        WebAppInterface(Context c) { mContext = c; }
-
-        @JavascriptInterface
-        public void sendNotification(String title, String message) {
-            showNotification(title, message);
-        }
     }
 
     private void showNotification(String title, String message) {
@@ -200,4 +193,4 @@ public class MainActivity extends AppCompatActivity {
             super.onBackPressed();
         }
     }
-    }
+            }
